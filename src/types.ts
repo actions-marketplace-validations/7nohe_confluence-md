@@ -1,6 +1,9 @@
 export interface ActionInputs {
 	confluenceBaseUrl: string;
 	pageId?: string;
+	spaceKey?: string;
+	parentPageId?: string;
+	writePageId?: boolean;
 	email: string;
 	apiToken: string;
 	source: string;
@@ -10,8 +13,10 @@ export interface ActionInputs {
 	frontmatterPageIdKey: string;
 	imageMode: 'upload' | 'external';
 	downloadRemoteImages: boolean;
+	mermaidMacro: string;
 	skipIfUnchanged: boolean;
 	dryRun: boolean;
+	exclude: string[];
 	notifyWatchers: boolean;
 	userAgent: string;
 }
@@ -19,14 +24,6 @@ export interface ActionInputs {
 export interface FrontmatterResult {
 	data: Record<string, unknown>;
 	content: string;
-}
-
-export interface AttachmentInfo {
-	filename: string;
-	localPath: string;
-	mimeType: string;
-	isRemote: boolean;
-	originalUrl?: string;
 }
 
 export interface ImageReference {
@@ -41,6 +38,8 @@ export interface ConversionContext {
 	attachmentsBase: string;
 	imageMode: 'upload' | 'external';
 	downloadRemoteImages: boolean;
+	/** Macro name emitted for mermaid code fences (matches the installed Confluence app). */
+	mermaidMacro: string;
 	images: ImageReference[];
 }
 
@@ -97,9 +96,26 @@ export interface ActionOutputs {
 	pageId: string;
 	version: number;
 	updated: boolean;
+	created: boolean;
 	attachmentsUploaded: number;
 	contentHash: string;
 }
+
+export interface ConfluencePageCreate {
+	spaceId: string;
+	status: 'current';
+	title: string;
+	parentId?: string;
+	body: { representation: 'storage'; value: string };
+}
+
+export interface ConfluenceSpaceResult {
+	results: Array<{ id: string; key: string; name: string }>;
+}
+
+export type PageTarget =
+	| { mode: 'update'; pageId: string }
+	| { mode: 'create'; spaceKey: string; parentPageId?: string };
 
 export interface ResolvedSourceFile {
 	path: string;

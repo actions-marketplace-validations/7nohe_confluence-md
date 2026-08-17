@@ -32,6 +32,7 @@ function createMockState(overrides?: Partial<ConversionState>): ConversionState 
 	const context: ConversionContext = {
 		imageMode: 'upload',
 		downloadRemoteImages: false,
+		mermaidMacro: 'mermaid',
 		images: [],
 	};
 
@@ -244,6 +245,24 @@ describe('converter/handlers', () => {
 			expect(result).toContain('graph LR; A-->B');
 		});
 
+		it('codeHandler should use the configured mermaid macro name', () => {
+			const state = createMockState({
+				context: {
+					attachmentsBase: '/test',
+					imageMode: 'upload',
+					downloadRemoteImages: false,
+					mermaidMacro: 'mermaid-cloud',
+					images: [],
+				},
+			});
+			const node = { type: 'code', lang: 'mermaid', value: 'graph LR; A-->B' } as MdastNode;
+			const result = codeHandler(node, state);
+
+			expect(result).toContain('ac:name="mermaid-cloud"');
+			expect(result).not.toContain('ac:name="mermaid"');
+			expect(result).toContain('graph LR; A-->B');
+		});
+
 		it('codeHandler should handle code without language', () => {
 			const state = createMockState();
 			const node = { type: 'code', value: 'plain text' } as MdastNode;
@@ -297,6 +316,48 @@ describe('converter/handlers', () => {
 			});
 			const node = { type: 'tableCell', children: [] } as MdastNode;
 			expect(tableCellHandler(node, state)).toBe('<td>cell</td>');
+		});
+
+		it('tableCellHandler should preserve <br> HTML inside cells', () => {
+			const state = createMockState({
+				convertNode: (node) => {
+					if (node.type === 'text') {
+						return node.value ?? '';
+					}
+					return '';
+				},
+			});
+			const node = {
+				type: 'tableCell',
+				children: [
+					{ type: 'text', value: 'foo' },
+					{ type: 'html', value: '<br>' },
+					{ type: 'text', value: 'bar' },
+				],
+			} as MdastNode;
+
+			expect(tableCellHandler(node, state)).toBe('<td>foo<br/>bar</td>');
+		});
+
+		it('tableCellHandler should strip non-break HTML inside cells', () => {
+			const state = createMockState({
+				convertNode: (node) => {
+					if (node.type === 'text') {
+						return node.value ?? '';
+					}
+					return '';
+				},
+			});
+			const node = {
+				type: 'tableCell',
+				children: [
+					{ type: 'html', value: '<span>' },
+					{ type: 'text', value: 'foo' },
+					{ type: 'html', value: '</span>' },
+				],
+			} as MdastNode;
+
+			expect(tableCellHandler(node, state)).toBe('<td>foo</td>');
 		});
 	});
 

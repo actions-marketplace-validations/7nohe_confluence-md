@@ -1,12 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { minimatch } from 'minimatch';
 import { type RunResult, runConversion } from './core';
 import {
 	extractFrontmatter,
 	getPageIdFromFrontmatter,
 	getTitleFromFrontmatter,
+	writePageIdToFrontmatter,
 } from './frontmatter';
-import { PageIdNotFoundError, validateInputs } from './inputs';
+import { PageIdNotFoundError, resolvePageTarget } from './inputs';
 import { getLogger } from './logger';
 import type {
 	ActionInputs,
@@ -39,7 +41,7 @@ export async function runSourceExecution(inputs: ActionInputs): Promise<SourceEx
 	if (stats.isFile()) {
 		return {
 			mode: 'single',
-			result: await runSingleSource(inputs, sourcePath),
+			result: await runFileConversion(inputs, sourcePath, { allowInputTargeting: true }),
 		};
 	}
 
@@ -47,7 +49,7 @@ export async function runSourceExecution(inputs: ActionInputs): Promise<SourceEx
 		throw new Error(`Source path must be a Markdown file or directory: ${sourcePath}`);
 	}
 
-	const files = resolveMarkdownFiles(sourcePath);
+	const files = resolveMarkdownFiles(sourcePath, inputs.exclude);
 	if (files.length === 0) {
 		throw new Error(`No Markdown files found in directory: ${sourcePath}`);
 	}
@@ -58,31 +60,59 @@ export async function runSourceExecution(inputs: ActionInputs): Promise<SourceEx
 	};
 }
 
-export function resolveMarkdownFiles(sourceDirectory: string): ResolvedSourceFile[] {
+export function resolveMarkdownFiles(
+	sourceDirectory: string,
+	exclude: string[] = []
+): ResolvedSourceFile[] {
 	const root = path.resolve(sourceDirectory);
 	const files = collectMarkdownFiles(root, root);
 
-	files.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
-	return files;
+	const filtered =
+		exclude.length > 0
+			? files.filter((f) => {
+					const relativePath = path.relative(root, f.path);
+					return !exclude.some((pattern) => minimatch(relativePath, pattern, { dot: true }));
+				})
+			: files;
+
+	filtered.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
+	return filtered;
 }
 
-async function runSingleSource(inputs: ActionInputs, sourcePath: string): Promise<RunResult> {
-	const markdown = fs.readFileSync(sourcePath, 'utf-8');
+/**
+ * Convert one Markdown file and update/create its Confluence page.
+ *
+ * `allowInputTargeting` controls whether the page_id/title_override inputs may
+ * target this file (true for single-file mode; false in directory mode, where
+ * each file must be targeted via its own frontmatter).
+ */
+async function runFileConversion(
+	inputs: ActionInputs,
+	filePath: string,
+	options: { allowInputTargeting: boolean; displayPath?: string }
+): Promise<RunResult> {
+	const markdown = fs.readFileSync(filePath, 'utf-8');
 	const { data: frontmatter, content: markdownBody } = extractFrontmatter(markdown);
-	const resolvedInputs = createInputsForFile(inputs, sourcePath, frontmatter, {
-		allowTitleOverrideInput: true,
+	const resolvedInputs = createInputsForFile(inputs, filePath, frontmatter, {
+		allowTitleOverrideInput: options.allowInputTargeting,
 	});
 	const frontmatterPageId = getPageIdFromFrontmatter(
 		frontmatter,
 		resolvedInputs.frontmatterPageIdKey
 	);
-	const pageId = validateInputs(resolvedInputs, frontmatterPageId);
+	const pageTarget = resolvePageTarget(resolvedInputs, frontmatterPageId, {
+		allowInputFallback: options.allowInputTargeting,
+	});
 
-	return runConversion({
+	const result = await runConversion({
 		inputs: resolvedInputs,
 		markdownContent: markdownBody,
-		pageId,
+		frontmatter,
+		pageTarget,
 	});
+
+	maybeWriteBackPageId(result, resolvedInputs, filePath, markdown, options.displayPath);
+	return result;
 }
 
 async function runMultipleSources(
@@ -106,8 +136,19 @@ async function runMultipleSources(
 		logger.info(`Processing ${file.displayPath}...`);
 
 		try {
-			const result = await runSingleSourceForDirectory(inputs, file);
-			results.push(result);
+			const result = await runFileConversion(inputs, file.path, {
+				allowInputTargeting: false,
+				displayPath: file.displayPath,
+			});
+			results.push({
+				source: file.displayPath,
+				pageUrl: result.outputs.pageUrl,
+				pageId: result.outputs.pageId,
+				version: result.outputs.version,
+				updated: result.outputs.updated,
+				attachmentsUploaded: result.outputs.attachmentsUploaded,
+				contentHash: result.outputs.contentHash,
+			});
 		} catch (error) {
 			if (error instanceof PageIdNotFoundError) {
 				skipped.push({
@@ -141,35 +182,18 @@ async function runMultipleSources(
 	};
 }
 
-async function runSingleSourceForDirectory(
+function maybeWriteBackPageId(
+	result: RunResult,
 	inputs: ActionInputs,
-	file: ResolvedSourceFile
-): Promise<MultiRunItemResult> {
-	const markdown = fs.readFileSync(file.path, 'utf-8');
-	const { data: frontmatter, content: markdownBody } = extractFrontmatter(markdown);
-	const resolvedInputs = createInputsForFile(inputs, file.path, frontmatter, {
-		allowTitleOverrideInput: false,
-	});
-	const frontmatterPageId = getPageIdFromFrontmatter(
-		frontmatter,
-		resolvedInputs.frontmatterPageIdKey
-	);
-	const pageId = validateInputs(resolvedInputs, frontmatterPageId, { allowInputFallback: false });
-	const result = await runConversion({
-		inputs: resolvedInputs,
-		markdownContent: markdownBody,
-		pageId,
-	});
-
-	return {
-		source: file.displayPath,
-		pageUrl: result.outputs.pageUrl,
-		pageId: result.outputs.pageId,
-		version: result.outputs.version,
-		updated: result.outputs.updated,
-		attachmentsUploaded: result.outputs.attachmentsUploaded,
-		contentHash: result.outputs.contentHash,
-	};
+	filePath: string,
+	markdown: string,
+	displayPath?: string
+): void {
+	if (!result.outputs.created || !inputs.writePageId || inputs.dryRun) return;
+	const logger = getLogger();
+	const label = displayPath ? `${displayPath} frontmatter` : 'frontmatter';
+	logger.info(`Writing page ID ${result.outputs.pageId} back to ${label}...`);
+	writePageIdToFrontmatter(filePath, markdown, result.outputs.pageId, inputs.frontmatterPageIdKey);
 }
 
 function createInputsForFile(

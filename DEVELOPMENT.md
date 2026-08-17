@@ -4,7 +4,7 @@ This document explains how to develop and test confluence-md locally.
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 24+ (the Action runs on the `node24` runtime)
 - Docker Desktop
 - [act](https://github.com/nektos/act) (for running GitHub Actions locally)
 
@@ -35,6 +35,15 @@ npm run build:action
 # CLI only
 npm run build:cli
 ```
+
+The Action bundle (`dist/index.js` and its runtime companions) is committed so
+that `uses: 7nohe/confluence-md@vX` resolves a ready-to-run build at the release
+tag. You do **not** build it by hand and you do **not** touch it in feature
+PRs — the release workflow rebuilds it automatically and commits it **into the
+release PR**, so the released commit always carries an up-to-date bundle while
+your own pull requests stay free of `dist/` churn. (The CLI build, `dist/cli/`,
+and type declarations are not committed; they are built on demand and at npm
+publish time.)
 
 ### Test
 
@@ -168,7 +177,7 @@ src/
 
 tests/                # Test files
 test-fixtures/        # Test data
-dist/                 # Build output (committed)
+dist/index.js         # Action bundle (committed; refreshed by the release workflow)
 ```
 
 ## Commit Convention
@@ -242,10 +251,12 @@ Releases are automated using [release-please](https://github.com/googleapis/rele
 3. The PR accumulates changes and updates:
    - `package.json` version
    - `CHANGELOG.md`
+   - the rebuilt Action bundle (`dist/`), committed into the release PR by CI
 4. Merge the Release PR to publish:
-   - GitHub Release is created
-   - Version tag (e.g., `v1.2.3`) is created
-   - Major version tag (e.g., `v1`) is updated
+   - GitHub Release and version tag (e.g., `v1.2.3`) are created on the
+     release commit, which already carries the up-to-date bundle
+   - Major version tag (e.g., `v1`) is moved to that commit
+   - The package is published to npm
 
 ### Manual Verification (Optional)
 
@@ -254,4 +265,3 @@ Before merging a Release PR:
 1. `npm run ci` passes
 2. `act push` succeeds
 3. `act -j test-action -W .github/workflows/test-action.yml` succeeds
-4. Changes to `dist/` are committed
